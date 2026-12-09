@@ -25,6 +25,7 @@ def main():
     subprocess.run(["cargo", "clippy", *vm, "--", "-D", "warnings"], env=env, check=True)
     subprocess.run(["cargo", "build", *vm], env=env, check=True)
     release = Path(metadata["target_directory"]) / target / "release"
+    env["BTC_CKB_SPV_TIME_TEST_ELF"] = str(release / "spv-time-test-contract")
     env["BTC_CKB_SPV_TEST_ELF"] = str(release / "spv-test-contract")
     subprocess.run(["cargo", "test", *locked, "--workspace"], env=env, check=True)
 
