@@ -50,3 +50,7 @@ build:
 
 release:
 	${CARGO} build --workspace --release
+
+.PHONY: check-verification
+check-verification:
+	$(MAKE) -C verification check

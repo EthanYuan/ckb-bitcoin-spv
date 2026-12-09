@@ -1,0 +1,13 @@
+[package]
+name = "btc-tx"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Read witness-stripped Bitcoin transactions for CKB verification"
+
+[dependencies]
+sha2 = { version = "0.10.9", default-features = false }
+
+[dev-dependencies]
+hex = "0.4.3"
