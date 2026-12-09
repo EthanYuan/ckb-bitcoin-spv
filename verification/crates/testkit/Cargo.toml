@@ -1,0 +1,17 @@
+[package]
+name = "btc-ckb-testkit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+bitcoin = "0.31"
+ckb-bitcoin-spv-prover = { path = "../../../prover" }
+ckb-bitcoin-spv-verifier = { path = "../../../verifier" }
+hex = "0.4"
+
+[dev-dependencies]
+serde_json = "1"
+ckb-testtool = "=0.15.1"
+btc-tx = { path = "../btc-tx" }

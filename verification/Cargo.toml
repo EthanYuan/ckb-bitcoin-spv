@@ -2,6 +2,7 @@
 members = [
     "crates/btc-tx",
     "crates/commit",
+    "crates/testkit",
 ]
 resolver = "2"
 
