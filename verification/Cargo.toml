@@ -5,6 +5,7 @@ members = [
     "crates/testkit",
     "crates/spv",
     "tests/contracts/spv-check",
+    "tests/contracts/sighash-check",
 ]
 resolver = "2"
 

@@ -3,6 +3,10 @@
 
 //! Read a Bitcoin transaction in witness-stripped wire format (design §§4.2–4.3).
 
+mod sighash;
+
+pub use sighash::SighashError;
+
 use core::fmt;
 use sha2::{Digest, Sha256};
 
@@ -157,7 +161,7 @@ fn entries<'a, T: 'a>(
 
 struct Input {
     outpoint: OutPoint,
-    _sequence: [u8; 4],
+    sequence: [u8; 4],
 }
 
 fn read_input(bytes: &mut &[u8]) -> Result<Input, ParseError> {
@@ -166,7 +170,7 @@ fn read_input(bytes: &mut &[u8]) -> Result<Input, ParseError> {
     read_script(bytes)?;
     Ok(Input {
         outpoint: OutPoint { txid, vout },
-        _sequence: read(bytes)?,
+        sequence: read(bytes)?,
     })
 }
 
