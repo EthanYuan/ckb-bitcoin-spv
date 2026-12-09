@@ -5,6 +5,7 @@ members = [
     "crates/testkit",
     "crates/spv",
     "crates/cell-rules",
+    "crates/offchain",
     "tests/contracts/spv-check",
     "tests/contracts/sighash-check",
     "tests/contracts/commit-check",
