@@ -38,3 +38,7 @@ cargo test --locked -p ckb-bitcoin-spv-prover --test host_io
 
 Add `--release` to test optimized builds. These targets supplement, not replace,
 the workspace's proof-verification tests.
+
+## Verify Bitcoin transactions in a CKB script
+
+The [verification workspace](verification/README.md) contains optional consumers of the local prover and verifier, an independent [BTCC specification](verification/docs/cell-commitment.md), real Bitcoin samples and CKB-VM tests. Existing verifier users keep the same API and dependency graph.
