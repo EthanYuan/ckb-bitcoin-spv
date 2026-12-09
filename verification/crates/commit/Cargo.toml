@@ -1,0 +1,19 @@
+[package]
+name = "btc-ckb-commit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Encode and match Bitcoin commitments to CKB cells"
+
+[features]
+ckb-vm = ["dep:ckb-std"]
+
+[dependencies]
+ckb-std = { version = "=1.1.0", optional = true, default-features = false, features = ["ckb-types"] }
+btc-tx = { path = "../btc-tx" }
+ckb-hash = { version = "1.1.1", default-features = false, features = ["ckb-contract"] }
+
+[dev-dependencies]
+hex = "0.4.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

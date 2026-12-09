@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/btc-tx",
+    "crates/commit",
 ]
 resolver = "2"
 
