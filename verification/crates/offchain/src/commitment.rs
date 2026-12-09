@@ -1,15 +1,20 @@
-//! Build an unsigned Bitcoin commitment transaction.
+//! Build an unsigned Bitcoin commitment transaction and locate confirmed candidates.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::RangeInclusive};
 
 use bitcoin::{
     absolute::LockTime,
+    consensus::{deserialize, serialize},
     psbt::{self, Psbt},
     transaction::Version,
-    Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
+    Amount, Block, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid,
+    Witness,
 };
 use btc_ckb_commit::{digest, is_marked_output_script, output_script, CellReference, Purpose};
+use serde_json::json;
 use thiserror::Error;
+
+use crate::rpc::{Rpc, RpcError};
 
 /// The caller selects the spendable previous output and its sequence.
 #[derive(Clone, Copy)]
@@ -130,4 +135,126 @@ pub fn build_psbt(
     let mut psbt = Psbt::from_unsigned_tx(tx)?;
     psbt.inputs = psbt_inputs;
     Ok(psbt)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct CommitmentMatch {
+    pub height: u32,
+    pub block_hash: BlockHash,
+    pub tx_index: u32,
+    pub txid: Txid,
+    /// Every output matching the exact commitment script in this transaction.
+    pub output_indices: Vec<u32>,
+    /// The transaction serialization accepted by the kit's SPV proof client.
+    pub stripped_transaction: Vec<u8>,
+}
+
+#[derive(Debug, Error)]
+pub enum ScanError {
+    #[error("the first height is greater than the last")]
+    Range,
+    #[error(transparent)]
+    Rpc(#[from] RpcError),
+    #[error("the node returned an invalid block hash, serialization or transaction Merkle root")]
+    InvalidBlock,
+    #[error("the active chain changed during the scan; retry the range")]
+    ChainChanged,
+}
+
+fn block_hash(node: &dyn Rpc, height: u32) -> Result<BlockHash, ScanError> {
+    node.call("getblockhash", json!([height]))?
+        .as_str()
+        .and_then(|hash| hash.parse().ok())
+        .ok_or(ScanError::InvalidBlock)
+}
+
+fn read_block(node: &dyn Rpc, hash: BlockHash) -> Result<Block, ScanError> {
+    let result = node.call("getblock", json!([hash.to_string(), 0]))?;
+    let raw = hex::decode(result.as_str().ok_or(ScanError::InvalidBlock)?)
+        .map_err(|_| ScanError::InvalidBlock)?;
+    let block: Block = deserialize(&raw).map_err(|_| ScanError::InvalidBlock)?;
+    if block.block_hash() != hash || !block.check_merkle_root() {
+        return Err(ScanError::InvalidBlock);
+    }
+    Ok(block)
+}
+
+fn matching_outputs(tx: &Transaction, script: &[u8], payment: Option<usize>) -> Vec<u32> {
+    if let Some(vout) = payment {
+        let Some(payee) = tx.output.get(vout) else {
+            return Vec::new();
+        };
+        if is_marked_output_script(payee.script_pubkey.as_bytes()) {
+            return Vec::new();
+        }
+        let count = tx
+            .output
+            .iter()
+            .filter(|out| is_marked_output_script(out.script_pubkey.as_bytes()))
+            .count();
+        if count != 1 {
+            return Vec::new();
+        }
+    }
+    tx.output
+        .iter()
+        .enumerate()
+        .filter(|(_, out)| out.script_pubkey.as_bytes() == script)
+        .map(|(index, _)| index as u32)
+        .collect()
+}
+
+/// Read every active-chain block in the inclusive range from Bitcoin Core. Results
+/// are ordered by height and transaction index. Payments require a distinct
+/// pay_vout and one marker. The caller checks the seller script and amount.
+/// A missing block or a reorg fails the whole scan so the caller can retry.
+pub fn find_commitments(
+    node: &dyn Rpc,
+    heights: RangeInclusive<u32>,
+    cell: &CellReference,
+    purpose: Purpose,
+) -> Result<Vec<CommitmentMatch>, ScanError> {
+    if heights.is_empty() {
+        return Err(ScanError::Range);
+    }
+    let last = *heights.end();
+    let anchor = block_hash(node, last)?;
+    let script = output_script(&digest(cell, purpose));
+    let payment = payment_index(purpose);
+    let mut previous = None;
+    let mut matches = Vec::new();
+    for height in heights {
+        let hash = if height == last {
+            anchor
+        } else {
+            block_hash(node, height)?
+        };
+        let block = read_block(node, hash)?;
+        if previous.is_some_and(|parent| block.header.prev_blockhash != parent) {
+            return Err(ScanError::ChainChanged);
+        }
+        previous = Some(hash);
+        for (index, mut tx) in block.txdata.into_iter().enumerate() {
+            let output_indices = matching_outputs(&tx, &script, payment);
+            if output_indices.is_empty() {
+                continue;
+            }
+            let txid = tx.txid();
+            for input in &mut tx.input {
+                input.witness.clear();
+            }
+            matches.push(CommitmentMatch {
+                height,
+                block_hash: hash,
+                tx_index: index as u32,
+                txid,
+                output_indices,
+                stripped_transaction: serialize(&tx),
+            });
+        }
+    }
+    if block_hash(node, last)? != anchor {
+        return Err(ScanError::ChainChanged);
+    }
+    Ok(matches)
 }
