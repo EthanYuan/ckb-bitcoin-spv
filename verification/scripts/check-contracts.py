@@ -21,13 +21,15 @@ def main():
         ["--target=riscv64", "-march=rv64imc", "-mabi=lp64", "-nostdinc", "-nostdlib",
          "-DCKB_DECLARATION_ONLY", f"-I{include}"]
     )
-    vm = [*locked, "--release", "--target", target, "-p", "spv-test-contract", "-p", "sighash-test-contract", "-p", "cell-rules-test-contract", "--features", "ckb-vm"]
+    vm = [*locked, "--release", "--target", target, "-p", "spv-test-contract", "-p", "sighash-test-contract",
+          "-p", "commit-test-contract", "-p", "cell-rules-test-contract", "--features", "ckb-vm"]
     subprocess.run(["cargo", "clippy", *vm, "--", "-D", "warnings"], env=env, check=True)
     subprocess.run(["cargo", "build", *vm], env=env, check=True)
     release = Path(metadata["target_directory"]) / target / "release"
     env["BTC_CKB_SPV_TIME_TEST_ELF"] = str(release / "spv-time-test-contract")
     env["BTC_CKB_SPV_TEST_ELF"] = str(release / "spv-test-contract")
     env["BTC_CKB_SIGHASH_TEST_ELF"] = str(release / "sighash-test-contract")
+    env["BTC_CKB_COMMIT_TEST_ELF"] = str(release / "commit-test-contract")
     env["BTC_CKB_RULES_TEST_ELF"] = str(release / "cell-rules-test-contract")
     subprocess.run(["cargo", "test", *locked, "--workspace"], env=env, check=True)
 
