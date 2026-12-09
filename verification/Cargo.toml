@@ -4,8 +4,10 @@ members = [
     "crates/commit",
     "crates/testkit",
     "crates/spv",
+    "crates/cell-rules",
     "tests/contracts/spv-check",
     "tests/contracts/sighash-check",
+    "tests/contracts/cell-rules",
 ]
 resolver = "2"
 

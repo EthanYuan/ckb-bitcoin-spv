@@ -1,0 +1,20 @@
+[package]
+name = "cell-rules-test-contract"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+ckb-vm = []
+
+[[bin]]
+name = "cell-rules-test-contract"
+path = "src/main.rs"
+test = false
+bench = false
+required-features = ["ckb-vm"]
+
+[dependencies]
+btc-ckb-cell-rules = { path = "../../../crates/cell-rules" }
+ckb-std = { version = "=1.1.0", features = ["build-with-clang"] }
