@@ -3,7 +3,7 @@ name = "btc-ckb-commit"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Encode and match Bitcoin commitments to CKB cells"
+description = "Encode and match BTCC commitments to arbitrary bytes"
 
 [features]
 ckb-vm = ["dep:ckb-std"]

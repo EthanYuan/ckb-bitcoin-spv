@@ -4,3 +4,4 @@
 
 pub mod commitment;
 pub mod rpc;
+pub mod spv;

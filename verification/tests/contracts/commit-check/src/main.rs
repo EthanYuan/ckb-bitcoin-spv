@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use btc_ckb_commit::{digest, has_matching_output, CellReference, Purpose};
+use btc_ckb_commit::{digest, has_matching_output, CellReference, CellSuffix};
 use btc_ckb_spv::Client;
 use ckb_std::{
     ckb_constants::Source,
@@ -32,7 +32,7 @@ fn check() -> Result<(), i8> {
         .verify(&transaction, &proof, 1)
         .map_err(|e| e as i8)?;
     let cell = CellReference::from_input(1).map_err(|_| 30)?;
-    if !has_matching_output(&inclusion.transaction, &digest(&cell, Purpose::Seal)) {
+    if !has_matching_output(&inclusion.transaction, &digest(&cell, CellSuffix::Empty)) {
         return Err(31);
     }
     Ok(())

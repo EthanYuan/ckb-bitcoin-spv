@@ -1,34 +1,41 @@
-# Bitcoin 交易对 CKB Cell 的承诺协议
+# Bitcoin 交易通用承诺协议
 
 [English](cell-commitment.md) | 简体中文
 
-> 协议设计 v0｜2026-12-04
+> BTCC v0 · 2026-12-18
 
-卖家锁住 17 号 Spore，约定由甲付 20 万聪。甲付款时才选定自己的冷钱包。卖家和验货的合约都需要知道两件事：这笔 BTC 付的是哪张订单，甲签准把作品交给谁。第一个问题靠 Bitcoin 输出对订单 Cell 的承诺，第二个问题还要验证甲对这笔交易的签名。
+开发者可以通过 Bitcoin 交易承诺任意字节，在 CKB 上复验。应用自定上下文和正文，不必登记编号或引用 Cell。
 
-三个用途分别用于封盘、固定收件人付款和付款时指定收件人。
-
-## 1. 一笔 Bitcoin 输出承诺哪些字节
+## 1. 编码与验证
 
 ```text
-body = out_point ‖ block_hash ‖ payload
-commit = ckbhash(domain ‖ purpose ‖ body)
+domain       = ASCII("ckb-btc/commit/v0")
+context      = 00 ‖ u16LE(len(name)) ‖ name
+commit       = ckbhash(domain ‖ context ‖ payload)
 scriptPubKey = 6a 24 42 54 43 43 ‖ commit[32]
 ```
 
-`6a` 是 `OP_RETURN`，`24` 直接压入 36 字节，`42 54 43 43` 是 ASCII `BTCC`。整个脚本恰好 38 字节。`BTCC` 表示 BTC Commitment，`BTC` 指承载交易，末尾的 `C` 指承诺。用途由 `purpose` 指定。Bitcoin 输出携带标记和摘要。钱包和合约按业务 Cell 规定的用途复算。
-
-| 字段 | 编码和取值 |
-| --- | --- |
-| `domain` | 固定为 ASCII `ckb-btc/commit/v0`。逐字节拼接，无引号、长度前缀、分隔符或结尾零。 |
-| `purpose` | 恰好 1 字节。只接受当前业务分支指定的用途。 |
-| `out_point` | CKB Cell 的交易哈希原始 32 字节，后接输出序号 `u32LE`，共 36 字节。CKB 哈希按其序列化顺序取值。 |
-| `block_hash` | 生成这枚 Cell 的 CKB 区块头哈希，原始 32 字节。 |
-| `payload` | 在 outpoint 和生成区块哈希之后按下表追加。三种用途的 `body` 分别为 68、72 和 104 字节。`pay_vout` 是从 0 开始的**卖家收款输出序号**。`recipient_lock_hash` 是完整 Molecule `Script` 的 CKB 哈希，包含 `code_hash`、`hash_type` 和 `args`。 |
+`name` 是 1 至 65,535 字节的命名空间，建议含动作和版本。`00` 为一个零字节，长度按字节计算，超限拒绝。`payload` 是余下的全部原始字节，可以为空。应用负责内部字段边界和网络隔离。`BTCC` 标记后只放摘要。先核对指定 SPV 实例中的交易收录、位置和深度，再匹配同一交易的完整输出脚本。签名、唯一性和防重放由调用方另验。
 
 `ckbhash` 使用 BLAKE2b，输出长度参数为 32，personalization 为 16 字节 ASCII `ckb-default-hash`，无密钥。所有哈希都对二进制原文计算。[CKB 哈希实现](https://docs.rs/ckb-hash/1.0.1/src/ckb_hash/lib.rs.html) · [CKB 交易和 Script 结构](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0022-transaction-structure/0022-transaction-structure.md)
 
-| 用途 | `payload` | 业务合约接受什么 |
+```rust
+let digest = btc_ckb_commit::commitment(b"org.example/log/v1", b"abc").unwrap();
+let script = btc_ckb_commit::output_script(&digest);
+assert_eq!(script.len(), 38);
+```
+
+上述示例的摘要为 `1faabfbb510a9b8e312a4b7368de23438f277aaf29e756558e4964cb5944167b`。在已核实的交易上调用 `has_matching_output`。`build_psbt` 和 `find_commitments` 接收摘要和调用方指定的 `OutputRule`。
+
+### 固定格式
+
+以下单字节 context 直接替换上式的整个 context。`ref` 为序列化 outpoint（32 字节交易哈希和 u32LE 序号）以及创建区块头哈希。`0x01` 为 `ref`，`0x02` 追加 u32LE 序号，`0x03` 再追加 32 字节摘要，分别用 `digest` 和 `CellSuffix` 编码。相同字节跨应用产生相同承诺。需要独立隔离时自定义上下文。
+
+### 应用示例
+
+[Race](https://github.com/EthanYuan/btc-mining-pool-race) 复用引用格式。[Pay](https://github.com/EthanYuan/btc-ckb-pay) 用序号表示卖家收款输出，使用完整 Molecule 收件 Script 的 CKB 哈希约束交货。公开预签卖单成交沿用后一种格式。下表列出每种应用在 `ref` 后追加的字段。
+
+| 示例 | 追加字段 | 业务合约接受什么 |
 | --- | --- | --- |
 | `0x01`　赛马封盘 | 空，0 字节 | 存在一个逐字节匹配原封盘 Cell 的输出即可。允许同一交易承诺别局。只读封盘方案无需这笔交易。 |
 | `0x02`　固定收件人付款 | `pay_vout:u32LE`，4 字节 | 匹配本订单，整笔交易恰有一个带标记输出。收件 lock 已在订单内。 |
@@ -78,4 +85,4 @@ purpose  commit
 03  5d2d2d85c1d2a827b852a3fde2d93c417409ee09c1faba64fc52d9ec5eab5016
 ```
 
-逐字节向量附有完整 Molecule Script、三个 v0 摘要及对应的输出脚本、付款与前序交易、压缩公钥、签名和 BIP143 摘要。三种用途都附有同一 outpoint 在新区块重新上链前后的摘要，可以离线核对。链上收录、截止高度、CKB 交货及卖家取回须在各自合约中验收。[下载 JSON 向量](../vectors/cell-commitment-v0.json)
+逐字节向量附有完整 Molecule Script、三个示例摘要及对应的输出脚本、付款与前序交易、压缩公钥、签名和 BIP143 摘要。三种用途都附有同一 outpoint 在新区块重新上链前后的摘要，可以离线核对。链上收录、截止高度、CKB 交货及卖家取回须在各自合约中验收。[下载 JSON 向量](../vectors/cell-commitment-v0.json)

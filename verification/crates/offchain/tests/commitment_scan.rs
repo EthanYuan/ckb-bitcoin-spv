@@ -4,9 +4,9 @@ use bitcoin::{
     hashes::Hash,
     Amount, Block, BlockHash, Network, ScriptBuf, Transaction, TxOut,
 };
-use btc_ckb_commit::{digest, output_script, CellReference, Purpose};
+use btc_ckb_commit::{digest, output_script, CellReference, CellSuffix};
 use btc_ckb_offchain::{
-    commitment::{find_commitments, ScanError},
+    commitment::{find_commitments, OutputRule, ScanError},
     rpc::{Rpc, RpcError},
 };
 use serde_json::{json, Value};
@@ -20,7 +20,7 @@ fn reference() -> CellReference {
     }
 }
 
-fn signed() -> (Transaction, Vec<u8>, Purpose) {
+fn signed() -> (Transaction, Vec<u8>, CellSuffix) {
     let v: Value =
         serde_json::from_str(include_str!("../../../vectors/cell-commitment-v0.json")).unwrap();
     let fixture = &v["buyer_authorization"];
@@ -34,9 +34,9 @@ fn signed() -> (Transaction, Vec<u8>, Purpose) {
     (
         tx,
         stripped,
-        Purpose::PaymentTo {
-            pay_vout: 1,
-            recipient_lock_hash,
+        CellSuffix::IndexHash {
+            index: 1,
+            hash: recipient_lock_hash,
         },
     )
 }
@@ -79,9 +79,18 @@ impl Blocks {
     fn scan(
         &self,
         range: RangeInclusive<u32>,
-        purpose: Purpose,
+        purpose: CellSuffix,
     ) -> Result<Vec<btc_ckb_offchain::commitment::CommitmentMatch>, ScanError> {
-        find_commitments(self, range, &reference(), purpose)
+        find_commitments(
+            self,
+            range,
+            &digest(&reference(), purpose),
+            if purpose == CellSuffix::Empty {
+                OutputRule::Any
+            } else {
+                OutputRule::SingleWithOutput(1)
+            },
+        )
     }
 }
 
@@ -153,14 +162,14 @@ fn section_5_returns_every_candidate_in_chain_order_with_stripped_witness_bytes(
 #[test]
 fn section_5_seal_matches_the_entire_script_and_reports_all_matching_outputs() {
     let (payment, _, _) = signed();
-    let script = output_script(&digest(&reference(), Purpose::Seal)).to_vec();
+    let script = output_script(&digest(&reference(), CellSuffix::Empty)).to_vec();
     let mut wrong = script.clone();
     wrong[37] ^= 1;
     let malformed = [script.clone(), vec![0]].concat();
     let other = marked_tx(&payment, vec![wrong.clone(), malformed.clone()]);
     let batch = marked_tx(&payment, vec![wrong, script.clone(), malformed, script]);
     let b = block(BlockHash::all_zeros(), vec![other, batch]);
-    let found = Blocks::new(4, &[b]).scan(4..=4, Purpose::Seal).unwrap();
+    let found = Blocks::new(4, &[b]).scan(4..=4, CellSuffix::Empty).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].tx_index, 2);
     assert_eq!(found[0].output_indices, vec![4, 6]);
@@ -256,7 +265,13 @@ fn section_5_finds_the_mined_seal_used_by_the_ckb_vm_fixture() {
     };
     let expected_txid = block.txdata[1].txid();
     let node = Blocks::new(2017, &[block]);
-    let found = find_commitments(&node, 2017..=2017, &cell, Purpose::Seal).unwrap();
+    let found = find_commitments(
+        &node,
+        2017..=2017,
+        &digest(&cell, CellSuffix::Empty),
+        OutputRule::Any,
+    )
+    .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].tx_index, found[0].txid), (1, expected_txid));
     assert_eq!(

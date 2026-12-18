@@ -1,34 +1,41 @@
-# Bitcoin commitments to CKB cells
+# Bitcoin commitments to arbitrary bytes
 
 English | [简体中文](cell-commitment.zh-CN.md)
 
-> Protocol v0 · 2026-12-04
+> BTCC v0 · 2026-12-18
 
-A seller locks Spore #17 on CKB for a registered buyer at 200,000 satoshis. The buyer chooses a cold wallet as the recipient when paying. The seller and the delivery contract need to know which order the BTC paid for and who authorized delivery to that wallet. The commitment identifies the order. The buyer's signature over the Bitcoin transaction authorizes the recipient.
+Applications can commit to any bytes in a Bitcoin transaction and verify the result on CKB. They choose their own contexts and payloads without registering an identifier or referencing a Cell.
 
-The three purposes cover sealing a round, paying an order with a fixed recipient, and choosing a recipient at payment time.
-
-## 1. Bytes committed by a Bitcoin output
+## 1. Encoding and verification
 
 ```text
-body = out_point ‖ block_hash ‖ payload
-commit = ckbhash(domain ‖ purpose ‖ body)
+domain       = ASCII("ckb-btc/commit/v0")
+context      = 00 ‖ u16LE(len(name)) ‖ name
+commit       = ckbhash(domain ‖ context ‖ payload)
 scriptPubKey = 6a 24 42 54 43 43 ‖ commit[32]
 ```
 
-`6a` is `OP_RETURN`, `24` directly pushes 36 bytes, and `42 54 43 43` is ASCII `BTCC`. The script is exactly 38 bytes. `BTCC` stands for BTC Commitment. `BTC` identifies the carrier transaction and the final `C` stands for commitment. The `purpose` field selects the operation. The output carries the marker and digest. The wallet and contract recompute the digest for the purpose required by the application cell.
-
-| Field | Encoding |
-| --- | --- |
-| `domain` | The fixed ASCII bytes `ckb-btc/commit/v0`, with no quotes, length prefix, separator or terminating zero. |
-| `purpose` | One byte. Accept only the purpose required by the application branch. |
-| `out_point` | The cell's CKB transaction hash, 32 bytes in its serialized order, followed by its output index as `u32LE`. Total 36 bytes. |
-| `block_hash` | The raw 32-byte hash of the CKB header of the block that created the cell. |
-| `payload` | The three bodies are 68, 72 and 104 bytes respectively. Append the fields below after the outpoint and creation block hash. `pay_vout` is the zero-based index of the **output paying the seller**. `recipient_lock_hash` is the CKB hash of the entire Molecule `Script` including its `code_hash`, `hash_type` and `args`. |
+Choose a `name` of 1 to 65,535 bytes, preferably including a namespace, action and version. `00` is one zero byte. Reject out-of-range byte lengths. The remaining bytes are the `payload`, which can be empty. Applications define inner field boundaries and network scope. Only the marker and digest go on Bitcoin. Verify inclusion, position and depth on the intended SPV instance before matching the full output script of that same transaction. The caller handles signatures, uniqueness and replay protection.
 
 `ckbhash` is unkeyed BLAKE2b configured for a 32-byte digest with the 16 ASCII personalization bytes `ckb-default-hash`. Hash binary input. [CKB hash implementation](https://docs.rs/ckb-hash/1.0.1/src/ckb_hash/lib.rs.html) · [CKB transaction and Script structures](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0022-transaction-structure/0022-transaction-structure.md)
 
-| Purpose | `payload` | Acceptance by the application |
+```rust
+let digest = btc_ckb_commit::commitment(b"org.example/log/v1", b"abc").unwrap();
+let script = btc_ckb_commit::output_script(&digest);
+assert_eq!(script.len(), 38);
+```
+
+The digest is `1faabfbb510a9b8e312a4b7368de23438f277aaf29e756558e4964cb5944167b`. Call `has_matching_output` on the verified transaction. Both `build_psbt` and `find_commitments` accept the digest and an explicit `OutputRule`.
+
+### Compact layouts
+
+The following one-byte contexts replace the entire context above. A reference is the serialized outpoint (32-byte transaction hash and u32LE index) followed by its creation header hash. Use `digest` with `CellSuffix` for `0x01` (reference), `0x02` (reference plus u32LE index) or `0x03` (reference, index and 32-byte hash). Identical bytes produce identical commitments across applications. Choose a custom context when isolation is needed.
+
+### Application examples
+
+[Race](https://github.com/EthanYuan/btc-mining-pool-race) uses the reference layout. [Pay](https://github.com/EthanYuan/btc-ckb-pay) uses the index of the seller's output and optionally the CKB hash of a full Molecule recipient Script. The latter layout also covers a public listing fill. The table shows the suffix added to the reference.
+
+| Example | Suffix | Acceptance by the application |
 | --- | --- | --- |
 | `0x01` · Seal a round | Empty, 0 bytes | At least one output must match the original sealed cell exactly. Other rounds may share the transaction. A read-only seal needs no such transaction. |
 | `0x02` · Pay a fixed recipient order | `pay_vout:u32LE`, 4 bytes | An exact match to this order and exactly one marked output in the transaction. The order already fixes the delivery lock. |
@@ -78,4 +85,4 @@ purpose  commit
 03  5d2d2d85c1d2a827b852a3fde2d93c417409ee09c1faba64fc52d9ec5eab5016
 ```
 
-The file includes the full Molecule Script, the three v0 digests and output scripts, the payment and previous transaction, compressed public key, signature and BIP143 digest. For each purpose it also gives both digests when the same outpoint reappears in another CKB block. The vectors can be checked offline. Inclusion, deadlines, CKB delivery and seller reclaim require separate contract tests. [JSON test vectors](../vectors/cell-commitment-v0.json)
+The file includes the full Molecule Script, the three example digests and output scripts, the payment and previous transaction, compressed public key, signature and BIP143 digest. For each purpose it also gives both digests when the same outpoint reappears in another CKB block. The vectors can be checked offline. Inclusion, deadlines, CKB delivery and seller reclaim require separate contract tests. [JSON test vectors](../vectors/cell-commitment-v0.json)
