@@ -1,6 +1,6 @@
 use btc_ckb_commit::{
     digest, has_exactly_one_marked_output, has_matching_output, output_script, CellReference,
-    Purpose,
+    CellSuffix,
 };
 use btc_tx::StrippedTransaction;
 use serde::Deserialize;
@@ -31,17 +31,12 @@ fn section_5_all_three_purposes_match_independent_ckb_hashes() {
         creation_block_hash: hash(&v.creation_block_hash),
     };
     for (purpose, expected) in [
-        (Purpose::Seal, v.seal),
+        (CellSuffix::Empty, v.seal),
+        (CellSuffix::Index { index: v.pay_vout }, v.payment),
         (
-            Purpose::Payment {
-                pay_vout: v.pay_vout,
-            },
-            v.payment,
-        ),
-        (
-            Purpose::PaymentTo {
-                pay_vout: v.pay_vout,
-                recipient_lock_hash: hash(&v.recipient_lock_hash),
+            CellSuffix::IndexHash {
+                index: v.pay_vout,
+                hash: hash(&v.recipient_lock_hash),
             },
             v.payment_to,
         ),
@@ -57,9 +52,9 @@ fn section_5_each_reference_and_payload_field_is_bound() {
         output_index: 0x0102_0304,
         creation_block_hash: [0x27; 32],
     };
-    let purpose = Purpose::PaymentTo {
-        pay_vout: 0x1020_3040,
-        recipient_lock_hash: [0x39; 32],
+    let purpose = CellSuffix::IndexHash {
+        index: 0x1020_3040,
+        hash: [0x39; 32],
     };
     let expected = digest(&cell, purpose);
     for changed in [
@@ -81,9 +76,9 @@ fn section_5_each_reference_and_payload_field_is_bound() {
     assert_ne!(
         digest(
             &cell,
-            Purpose::PaymentTo {
-                pay_vout: 0x1020_3041,
-                recipient_lock_hash: [0x39; 32]
+            CellSuffix::IndexHash {
+                index: 0x1020_3041,
+                hash: [0x39; 32]
             }
         ),
         expected
@@ -91,9 +86,9 @@ fn section_5_each_reference_and_payload_field_is_bound() {
     assert_ne!(
         digest(
             &cell,
-            Purpose::PaymentTo {
-                pay_vout: 0x1020_3040,
-                recipient_lock_hash: [0x40; 32]
+            CellSuffix::IndexHash {
+                index: 0x1020_3040,
+                hash: [0x40; 32]
             }
         ),
         expected
@@ -221,13 +216,13 @@ fn protocol_v0_matches_the_published_scripts_and_the_buyers_payment() {
         recipient_lock_hash,
         hash(&vectors.ckb.recipient_lock_hash_hex)
     );
-    let payment_to = Purpose::PaymentTo {
-        pay_vout,
-        recipient_lock_hash,
+    let payment_to = CellSuffix::IndexHash {
+        index: pay_vout,
+        hash: recipient_lock_hash,
     };
     let purposes = [
-        ("01", Purpose::Seal),
-        ("02", Purpose::Payment { pay_vout }),
+        ("01", CellSuffix::Empty),
+        ("02", CellSuffix::Index { index: pay_vout }),
         ("03", payment_to),
     ];
     let reorg = vectors.reorg_same_outpoint;
@@ -257,6 +252,22 @@ fn protocol_v0_matches_the_published_scripts_and_the_buyers_payment() {
     assert!(has_matching_output(&tx, &digest(&cell, payment_to)));
     assert!(!has_matching_output(
         &tx,
-        &digest(&cell, Purpose::Payment { pay_vout })
+        &digest(&cell, CellSuffix::Index { index: pay_vout })
     ));
+}
+
+#[test]
+fn arbitrary_bytes_and_hashes_need_no_cell() {
+    use btc_ckb_commit::commitment;
+    assert_eq!(
+        commitment(b"org.example/log/v1", b"abc"),
+        Some(hash(
+            "1faabfbb510a9b8e312a4b7368de23438f277aaf29e756558e4964cb5944167b"
+        ))
+    );
+    assert_ne!(commitment(b"a", b"bc"), commitment(b"ab", b"c"));
+    assert_ne!(commitment(b"x", b"abc"), commitment(b"x", b"abd"));
+    assert!(commitment(b"", b"a").is_none());
+    assert!(commitment(&vec![0; 65535], b"").is_some());
+    assert!(commitment(&vec![0; 65536], b"").is_none());
 }

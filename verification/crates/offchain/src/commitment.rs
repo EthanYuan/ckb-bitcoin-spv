@@ -10,7 +10,7 @@ use bitcoin::{
     Amount, Block, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid,
     Witness,
 };
-use btc_ckb_commit::{digest, is_marked_output_script, output_script, CellReference, Purpose};
+use btc_ckb_commit::{is_marked_output_script, output_script};
 use serde_json::json;
 use thiserror::Error;
 
@@ -36,21 +36,20 @@ pub enum BuildError {
     Amount,
     #[error("outputs and the requested fee do not add up to the funding amount")]
     Fee,
-    #[error("pay_vout must refer to a supplied payment output")]
-    PaymentOutput,
-    #[error("a payment must have exactly one marked output")]
+    #[error("referenced output is absent")]
+    MissingOutput,
+    #[error("expected exactly one marked output")]
     MultipleMarkers,
     #[error("could not create an unsigned PSBT: {0}")]
     Psbt(#[from] psbt::Error),
 }
 
-fn payment_index(purpose: Purpose) -> Option<usize> {
-    match purpose {
-        Purpose::Seal => None,
-        Purpose::Payment { pay_vout } | Purpose::PaymentTo { pay_vout, .. } => {
-            Some(pay_vout as usize)
-        }
-    }
+/// Application-selected checks, independent of the commitment encoding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputRule {
+    Any,
+    Single,
+    SingleWithOutput(u32),
 }
 
 fn add_amount(total: u64, amount: Amount) -> Result<u64, BuildError> {
@@ -61,29 +60,30 @@ fn add_amount(total: u64, amount: Amount) -> Result<u64, BuildError> {
 }
 
 /// Preserve every supplied output and append the zero-value commitment. The caller
-/// selects the inputs, seller/change outputs and exact fee. The wallet can add
+/// selects the inputs, outputs and exact fee. The wallet can add
 /// redeem scripts, key paths and signatures to the returned PSBT.
 pub fn build_psbt(
     inputs: &[FundingInput<'_>],
     mut outputs: Vec<TxOut>,
-    cell: &CellReference,
-    purpose: Purpose,
+    commitment: &[u8; 32],
+    rule: OutputRule,
     expected_fee: Amount,
     lock_time: LockTime,
 ) -> Result<Psbt, BuildError> {
     if inputs.is_empty() {
         return Err(BuildError::NoInputs);
     }
-    if let Some(vout) = payment_index(purpose) {
-        if vout >= outputs.len() {
-            return Err(BuildError::PaymentOutput);
+    if let OutputRule::SingleWithOutput(vout) = rule {
+        if vout as usize >= outputs.len() {
+            return Err(BuildError::MissingOutput);
         }
-        if outputs
+    }
+    if rule != OutputRule::Any
+        && outputs
             .iter()
             .any(|out| is_marked_output_script(out.script_pubkey.as_bytes()))
-        {
-            return Err(BuildError::MultipleMarkers);
-        }
+    {
+        return Err(BuildError::MultipleMarkers);
     }
 
     let output_value = outputs
@@ -124,7 +124,7 @@ pub fn build_psbt(
     }
     outputs.push(TxOut {
         value: Amount::ZERO,
-        script_pubkey: ScriptBuf::from_bytes(output_script(&digest(cell, purpose)).to_vec()),
+        script_pubkey: ScriptBuf::from_bytes(output_script(commitment).to_vec()),
     });
     let tx = Transaction {
         version: Version::TWO,
@@ -179,14 +179,16 @@ fn read_block(node: &dyn Rpc, hash: BlockHash) -> Result<Block, ScanError> {
     Ok(block)
 }
 
-fn matching_outputs(tx: &Transaction, script: &[u8], payment: Option<usize>) -> Vec<u32> {
-    if let Some(vout) = payment {
-        let Some(payee) = tx.output.get(vout) else {
+fn matching_outputs(tx: &Transaction, script: &[u8], rule: OutputRule) -> Vec<u32> {
+    if let OutputRule::SingleWithOutput(index) = rule {
+        let Some(other) = tx.output.get(index as usize) else {
             return Vec::new();
         };
-        if is_marked_output_script(payee.script_pubkey.as_bytes()) {
+        if is_marked_output_script(other.script_pubkey.as_bytes()) {
             return Vec::new();
         }
+    }
+    if rule != OutputRule::Any {
         let count = tx
             .output
             .iter()
@@ -205,22 +207,20 @@ fn matching_outputs(tx: &Transaction, script: &[u8], payment: Option<usize>) -> 
 }
 
 /// Read every active-chain block in the inclusive range from Bitcoin Core. Results
-/// are ordered by height and transaction index. Payments require a distinct
-/// pay_vout and one marker. The caller checks the seller script and amount.
+/// are ordered by height and transaction index. The caller chooses the output rule.
 /// A missing block or a reorg fails the whole scan so the caller can retry.
 pub fn find_commitments(
     node: &dyn Rpc,
     heights: RangeInclusive<u32>,
-    cell: &CellReference,
-    purpose: Purpose,
+    commitment: &[u8; 32],
+    rule: OutputRule,
 ) -> Result<Vec<CommitmentMatch>, ScanError> {
     if heights.is_empty() {
         return Err(ScanError::Range);
     }
     let last = *heights.end();
     let anchor = block_hash(node, last)?;
-    let script = output_script(&digest(cell, purpose));
-    let payment = payment_index(purpose);
+    let script = output_script(commitment);
     let mut previous = None;
     let mut matches = Vec::new();
     for height in heights {
@@ -235,7 +235,7 @@ pub fn find_commitments(
         }
         previous = Some(hash);
         for (index, mut tx) in block.txdata.into_iter().enumerate() {
-            let output_indices = matching_outputs(&tx, &script, payment);
+            let output_indices = matching_outputs(&tx, &script, rule);
             if output_indices.is_empty() {
                 continue;
             }

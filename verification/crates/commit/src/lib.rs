@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Shared design §5. Encode a CKB cell reference for a Bitcoin OP_RETURN output.
+//! BTCC v0. Commit to arbitrary bytes or use a compact fixed layout.
 
 use btc_tx::StrippedTransaction;
 
@@ -37,26 +37,36 @@ impl CellReference {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Purpose {
-    Seal,
-    /// Pay the seller at this zero-based Bitcoin output index.
-    Payment {
-        pay_vout: u32,
-    },
-    /// Choose the delivery lock when paying the seller at pay_vout.
-    PaymentTo {
-        pay_vout: u32,
-        /// CKB hash of the entire serialized Molecule recipient Script.
-        recipient_lock_hash: [u8; 32],
-    },
+pub enum CellSuffix {
+    Empty,
+    Index { index: u32 },
+    IndexHash { index: u32, hash: [u8; 32] },
 }
 
-/// CKB-personalized BLAKE2b-256 over the fixed v0 domain, purpose, outpoint, creation block hash and payload.
-pub fn digest(cell: &CellReference, purpose: Purpose) -> [u8; 32] {
-    let tag = match purpose {
-        Purpose::Seal => 1,
-        Purpose::Payment { .. } => 2,
-        Purpose::PaymentTo { .. } => 3,
+/// Application-defined context and payload. No cell, allocation or registry.
+/// An empty or oversized context has no encoding.
+pub fn commitment(name: &[u8], payload: &[u8]) -> Option<[u8; 32]> {
+    let len = u16::try_from(name.len()).ok()?;
+    if len == 0 {
+        return None;
+    }
+    let mut state = ckb_hash::new_blake2b();
+    state.update(DOMAIN);
+    state.update(&[0]);
+    state.update(&len.to_le_bytes());
+    state.update(name);
+    state.update(payload);
+    let mut result = [0; 32];
+    state.finalize(&mut result);
+    Some(result)
+}
+
+/// Compact contexts 01–03. The caller assigns meaning to the index and hash.
+pub fn digest(cell: &CellReference, suffix: CellSuffix) -> [u8; 32] {
+    let tag = match suffix {
+        CellSuffix::Empty => 1,
+        CellSuffix::Index { .. } => 2,
+        CellSuffix::IndexHash { .. } => 3,
     };
     let mut state = ckb_hash::new_blake2b();
     state.update(DOMAIN);
@@ -64,15 +74,12 @@ pub fn digest(cell: &CellReference, purpose: Purpose) -> [u8; 32] {
     state.update(&cell.tx_hash);
     state.update(&cell.output_index.to_le_bytes());
     state.update(&cell.creation_block_hash);
-    match purpose {
-        Purpose::Seal => {}
-        Purpose::Payment { pay_vout } => state.update(&pay_vout.to_le_bytes()),
-        Purpose::PaymentTo {
-            pay_vout,
-            recipient_lock_hash,
-        } => {
-            state.update(&pay_vout.to_le_bytes());
-            state.update(&recipient_lock_hash);
+    match suffix {
+        CellSuffix::Empty => {}
+        CellSuffix::Index { index } => state.update(&index.to_le_bytes()),
+        CellSuffix::IndexHash { index, hash } => {
+            state.update(&index.to_le_bytes());
+            state.update(&hash);
         }
     }
     let mut result = [0; 32];
@@ -81,9 +88,6 @@ pub fn digest(cell: &CellReference, purpose: Purpose) -> [u8; 32] {
 }
 
 /// The canonical 38-byte scriptPubKey for a commitment.
-///
-/// Before sending a Bitcoin seal or payment, the PoC clients wait for 24 CKB confirmations
-/// on the referenced cell. A CKB reorg can change its creation block hash after BTC is paid.
 pub fn output_script(digest: &[u8; 32]) -> [u8; 38] {
     let mut script = [0; 38];
     script[..MARKER.len()].copy_from_slice(MARKER);
